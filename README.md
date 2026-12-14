@@ -96,9 +96,12 @@ FT260, like `i2cdetect`. Each address gets a one-byte write and a one-byte read,
 which of them the device ACKed:
 
 ```
-RW read and write ACK   R- read only   -W write only   -- no answer   !! bus error, see below the map   == answers on the main bus too
+1 TCA9548A, 8 channels:
+  [0]-[7]    0x70
 
-Main bus, multiplexer channels off
+RW read and write ACK   R- read only   -W write only   -- no answer   !! bus error, see below the map   == answers upstream too
+
+Main bus, multiplexer channels off:
      0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f
 00:                         -- -- -- -- -- -- -- --
 ...
@@ -106,27 +109,43 @@ Main bus, multiplexer channels off
 ...
 70: RW -- -- -- -- -- -- --
   0x50 RW, 0x70 RW (TCA9548A)
+
+1/8 [0] 0x70:0: empty
+2/8 [1] 0x70:1:
+...
 ```
 
-If a TCA9548A multiplexer answers at 0x70, the main bus is scanned with all its channels off, then
-each channel is switched on alone and scanned. A channel map shows the devices behind that channel;
-addresses that answer on the main bus too are marked `==`. A summary lists the devices per channel,
-and all channels are switched off at the end.
+If a TCA9548A multiplexer answers at 0x70, the scanner first finds the whole multiplexer tree: behind
+each channel of a multiplexer at address A it looks for another one at A+1 (0x71 behind 0x70, 0x72
+behind 0x71, and so on up to 0x7F). Several channels can each hold their own 0x71. It lists the
+multiplexers and gives their channels indexes: [0]-[7] for 0x70, then the nested ones, for example
+[8]-[15] for `0x70:3 > 0x71` (0x71 behind channel 3 of 0x70).
+
+Then the main bus is scanned with all channels off, and each channel with only the route to it
+switched on, with a counter of channels done and left. A channel map shows the devices behind that
+channel; addresses that answer upstream too (main bus, or the channel the nested multiplexer sits
+on) are marked `==`. A channel with no devices of its own takes one line, `empty`, instead of a map.
+A summary lists the devices per channel and the empty channels, and all channels are switched off at
+the end.
 
 ```bash
-ft260-i2c-scan                     # main bus and all 8 multiplexer channels
-ft260-i2c-scan -c 0 -c 3           # only channels 0 and 3
+ft260-i2c-scan                     # main bus and every channel of the multiplexer tree
+ft260-i2c-scan -c 0,3,5            # only channels [0], [3] and [5]; also -c '[0, 3, 5]' or -c 0 -c 3
+ft260-i2c-scan -c 8-15             # a range of indexes, here the channels of a nested multiplexer
 ft260-i2c-scan --probe read        # read probes only, writes nothing to the devices
-ft260-i2c-scan --mux-addr 0x74     # multiplexer with A2 strapped high
+ft260-i2c-scan --mux-addr 0x74     # multiplexer with A2 strapped high, nested ones from 0x75
 ft260-i2c-scan --no-mux --first 0 --last 0x7f
 ```
+
+Channel indexes are those in the list printed first. Choosing a channel of a nested multiplexer
+also scans the channels on the route to it, so that the devices upstream can be marked `==`.
 
 The FT260 cannot send the zero-length write (SMBus quick command) that `i2cdetect` uses, so the write
 probe carries one byte, 0x00 by default (`--write-byte`). A device that ACKs receives it: for most
 chips that only sets the register pointer, but a PCF8574-style port expander drives its outputs to
 it. Use `--probe read` on boards where that matters. A device that ACKs its address but NACKs the
-byte, as some sensors do with an unknown command, counts as answering the write. The multiplexer's
-own address is never probed, because a byte written to it selects the channels.
+byte, as some sensors do with an unknown command, counts as answering the write. The multiplexers'
+addresses are never probed during the scan, because a byte written to one selects its channels.
 
 `!!` marks an address where the FT260 reported another error: arbitration lost, bus busy, a stuck
 line. The FT260 status bits are listed under the map and in the summary, for example
